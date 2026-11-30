@@ -1,32 +1,58 @@
-# Grant the webhook access to read secrets in the namespace where issuers live
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+# RBAC follows cert-manager's webhook-example chart, plus read access to the
+# Secrets that hold PanelDNS API tokens.
+apiVersion: v1
+kind: ServiceAccount
 metadata:
-  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}-secret-reader
-rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
 ---
+# Read the kube-system ConfigMap holding the apiserver's requestheader CA, so
+# the webhook can authenticate requests the aggregation layer forwards.
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
-  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}-secret-reader
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:webhook-authentication-reader
+  namespace: kube-system
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}-secret-reader
+  kind: Role
+  name: extension-apiserver-authentication-reader
 subjects:
   - apiGroup: ""
     kind: ServiceAccount
     name: {{ include "cert-manager-webhook-paneldns.fullname" . }}
     namespace: {{ .Release.Namespace }}
 ---
-# Allow cert-manager to call this webhook
+# Delegate authentication and authorisation decisions to the core apiserver.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:auth-delegator
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - apiGroup: ""
+    kind: ServiceAccount
+    name: {{ include "cert-manager-webhook-paneldns.fullname" . }}
+    namespace: {{ .Release.Namespace }}
+---
+# Let cert-manager submit ChallengePayloads to this webhook's API group.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}-domain-solver
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:domain-solver
   labels:
     {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
 rules:
@@ -40,13 +66,46 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}-domain-solver
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:domain-solver
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}-domain-solver
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:domain-solver
 subjects:
   - apiGroup: ""
     kind: ServiceAccount
     name: {{ .Values.certManager.serviceAccountName }}
     namespace: {{ .Values.certManager.namespace }}
+---
+# Read the API token Secret named by an Issuer's apiTokenSecretRef. The solver
+# only reads Secrets in the challenge's own resource namespace (the Issuer's
+# namespace, or cert-manager's cluster resource namespace for a ClusterIssuer),
+# but Issuers can live in any namespace, so the grant is cluster-wide and get-only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:secret-reader
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:secret-reader
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "cert-manager-webhook-paneldns.fullname" . }}:secret-reader
+subjects:
+  - apiGroup: ""
+    kind: ServiceAccount
+    name: {{ include "cert-manager-webhook-paneldns.fullname" . }}
+    namespace: {{ .Release.Namespace }}
