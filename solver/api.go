@@ -44,10 +44,18 @@ type pageMeta struct {
 	Total   int `json:"total"`
 }
 
+// reasonDuplicateRecord is the "reason" PanelDNS puts on the 422 refusing a
+// record the zone already holds, with the existing record's "record_id".
+const reasonDuplicateRecord = "duplicate_record"
+
 // apiError is a non-2xx answer from PanelDNS.
 type apiError struct {
 	Status  int
 	Message string
+	// Reason and RecordID are PanelDNS's machine-readable refusal, when it
+	// sends one ("reason":"duplicate_record" with "record_id").
+	Reason   string
+	RecordID int
 }
 
 func (e *apiError) Error() string {
@@ -91,6 +99,9 @@ func (c *apiClient) createRecord(zoneID int, name, content string, ttl int) (int
 	}
 	status, err := c.do(http.MethodPost, fmt.Sprintf("/api/v1/zones/%d/records", zoneID), body, &envelope)
 	if err != nil {
+		if id, ok := c.adoptDuplicate(err, zoneID, content); ok {
+			return id, nil
+		}
 		return 0, err
 	}
 	if status == http.StatusAccepted {
@@ -98,6 +109,38 @@ func (c *apiClient) createRecord(zoneID int, name, content string, ttl int) (int
 		return 0, errors.New("PanelDNS queued the record for approval (HTTP 202); use a token whose user can write records without approval")
 	}
 	return envelope.Data.ID, nil
+}
+
+// adoptDuplicate returns the record the zone already holds when err is
+// PanelDNS's 422 refusing the TXT record as a duplicate. cert-manager calls
+// Present again for a challenge it has already presented (a retry after a lost
+// response, a webhook restart, another replica), and the record that call
+// would create is already there: it is adopted, so CleanUp deletes it.
+//
+// PanelDNS names a duplicate with "reason":"duplicate_record" and its
+// "record_id". Without a reason (older PanelDNS) the zone's records are
+// searched for the value: a challenge key is a fresh random digest, so a TXT
+// record holding it is the one an earlier Present made, never someone else's.
+// Any other 422, and any other status, is not adopted.
+func (c *apiClient) adoptDuplicate(err error, zoneID int, content string) (int, bool) {
+	var ae *apiError
+	if !errors.As(err, &ae) || ae.Status != http.StatusUnprocessableEntity {
+		return 0, false
+	}
+	switch ae.Reason {
+	case reasonDuplicateRecord:
+		if ae.RecordID > 0 {
+			return ae.RecordID, true
+		}
+	case "":
+	default:
+		return 0, false
+	}
+	ids, ferr := c.findTXTRecords(zoneID, content)
+	if ferr != nil || len(ids) == 0 {
+		return 0, false
+	}
+	return ids[0], true
 }
 
 // findTXTRecords pages through the zone's records and returns the IDs of TXT
@@ -180,7 +223,15 @@ func (c *apiClient) do(method, path string, body, result any) (int, error) {
 		return resp.StatusCode, err
 	}
 	if resp.StatusCode >= 300 {
-		return resp.StatusCode, &apiError{Status: resp.StatusCode, Message: errorMessage(respBody)}
+		ae := &apiError{Status: resp.StatusCode, Message: errorMessage(respBody)}
+		var refusal struct {
+			Reason   string `json:"reason"`
+			RecordID int    `json:"record_id"`
+		}
+		if json.Unmarshal(respBody, &refusal) == nil {
+			ae.Reason, ae.RecordID = refusal.Reason, refusal.RecordID
+		}
+		return resp.StatusCode, ae
 	}
 	if result != nil && len(respBody) > 0 {
 		if err := json.Unmarshal(respBody, result); err != nil {

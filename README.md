@@ -26,7 +26,7 @@ kubectl create secret generic paneldns-credentials \
 # 2. Install the webhook into the namespace cert-manager runs in
 helm install cert-manager-webhook-paneldns \
   oci://ghcr.io/hostingsimple/charts/cert-manager-webhook-paneldns \
-  --version 0.1.0 \
+  --version 0.1.1 \
   --namespace cert-manager
 
 # 3. Create a ClusterIssuer
@@ -83,6 +83,8 @@ spec:
 
 `example.com` and `*.example.com` both validate at `_acme-challenge.example.com`. Each challenge gets its own TXT record and each cleanup removes only its own.
 
+cert-manager may present a challenge more than once (a retry after a lost response, a restarted webhook, another replica). PanelDNS refuses the second create as a duplicate (`422`, `"reason": "duplicate_record"` with the existing `record_id`), and the solver adopts that record, so Present succeeds and cleanup deletes it. Against a PanelDNS that sends no `reason`, it finds the record by its value instead: a challenge key is a fresh random digest, so a TXT record holding it is the solver's own. Any other `422` is still an error.
+
 ## Self-hosted PanelDNS
 
 ```yaml
@@ -131,6 +133,11 @@ docker build -t cert-manager-webhook-paneldns:dev .
 ```
 
 Solver tests run against an in-memory stub of the PanelDNS v1 API and a fake Kubernetes clientset; they never contact a real PanelDNS.
+
+## Changes
+
+- **0.1.1**: Present adopts the TXT record an earlier Present of the same challenge created (a lost response, a restart, another replica), instead of failing on PanelDNS's duplicate `422`; cleanup deletes it.
+- **0.1.0**: first release.
 
 ## License
 
