@@ -7,21 +7,26 @@ A [cert-manager](https://cert-manager.io) DNS-01 webhook solver that uses [Panel
 ## Prerequisites
 
 - Kubernetes 1.25+
-- cert-manager v1.12+
-- Helm 3
-- A PanelDNS API token with `zones:read records:read records:write` scopes
+- cert-manager v1.12+ (it issues the webhook's own serving certificate and injects its CA)
+- Helm 3.8+ (OCI charts)
+- A PanelDNS API token with the `zones:read`, `records:read` and `records:write` scopes. Tokens look like `12|pdns_…`.
+
+If your organisation requires approval for record changes, use a token whose user can write records without approval. A queued change (HTTP 202) cannot pass the challenge, so the solver reports it as an error.
 
 ## Installation
 
 ```sh
-# 1. Create the API token secret
+# 1. Store the API token. For a ClusterIssuer the Secret must be in cert-manager's
+#    cluster resource namespace (cert-manager by default); for an Issuer, in the
+#    Issuer's own namespace.
 kubectl create secret generic paneldns-credentials \
-  --from-literal=token=dnsm_xxxx \
+  --from-literal=token='12|pdns_xxxx' \
   -n cert-manager
 
-# 2. Install the webhook
+# 2. Install the webhook into the namespace cert-manager runs in
 helm install cert-manager-webhook-paneldns \
-  oci://ghcr.io/veeau/charts/cert-manager-webhook-paneldns \
+  oci://ghcr.io/hostingsimple/charts/cert-manager-webhook-paneldns \
+  --version 0.1.0 \
   --namespace cert-manager
 
 # 3. Create a ClusterIssuer
@@ -49,6 +54,15 @@ spec:
 EOF
 ```
 
+To install from a checkout instead: `helm install cert-manager-webhook-paneldns ./charts/cert-manager-webhook-paneldns -n cert-manager`.
+
+The chart installs, following cert-manager's [webhook-example](https://github.com/cert-manager/webhook-example) chart:
+
+- the webhook Deployment, Service and ServiceAccount;
+- an `APIService` registering `v1alpha1.acme.paneldns.com`, with its CA injected by cert-manager;
+- a self-signed `Issuer`, a CA `Certificate` and a serving `Certificate` for the webhook's TLS secret;
+- RBAC: `extension-apiserver-authentication-reader` and `system:auth-delegator` for the webhook, a domain-solver ClusterRole letting cert-manager call it, and `get` on Secrets so the webhook can read API tokens.
+
 ## Requesting a certificate
 
 ```yaml
@@ -67,6 +81,8 @@ spec:
     - "example.com"
 ```
 
+`example.com` and `*.example.com` both validate at `_acme-challenge.example.com`. Each challenge gets its own TXT record and each cleanup removes only its own.
+
 ## Self-hosted PanelDNS
 
 ```yaml
@@ -78,14 +94,43 @@ config:
     key: token
 ```
 
+## CNAME-delegated challenges
+
+If `_acme-challenge.example.com` is a CNAME into another zone, set `cnameStrategy: Follow` on the solver. cert-manager then passes the CNAME target, and the webhook writes the TXT record in that zone, which must also be in PanelDNS.
+
 ## Configuration reference
 
 | Field | Default | Description |
 |---|---|---|
 | `apiUrl` | `https://app.paneldns.com` | PanelDNS instance URL |
-| `apiTokenSecretRef.name` | — | Kubernetes Secret name containing the token |
-| `apiTokenSecretRef.namespace` | issuer namespace | Secret namespace (defaults to issuer's namespace) |
+| `apiTokenSecretRef.name` | — (required) | Secret holding the API token |
 | `apiTokenSecretRef.key` | `token` | Key within the Secret |
+| `apiTokenSecretRef.namespace` | challenge namespace | Optional. The Secret is always read from the Issuer's namespace (or cert-manager's cluster resource namespace for a ClusterIssuer); any other value is rejected, so an Issuer cannot read another namespace's Secrets |
+| `ttl` | `60` | TXT record TTL in seconds; values outside PanelDNS's 60–86400 are clamped |
+
+## Chart values
+
+| Value | Default | Description |
+|---|---|---|
+| `groupName` | `acme.paneldns.com` | API group served; must match the issuer's `webhook.groupName` |
+| `certManager.namespace` | `cert-manager` | Namespace cert-manager runs in |
+| `certManager.serviceAccountName` | `cert-manager` | cert-manager's service account, granted permission to call the webhook |
+| `image.repository` | `ghcr.io/hostingsimple/cert-manager-webhook-paneldns` | Webhook image |
+| `image.tag` | chart `appVersion` | Image tag |
+| `securePort` | `8443` | Port the webhook listens on in the pod (the Service listens on `service.port`, 443) |
+| `replicaCount` | `1` | Replicas; cleanup works on any replica |
+
+## Development
+
+```sh
+go vet ./...
+go test ./...
+helm lint --strict charts/cert-manager-webhook-paneldns
+helm template paneldns charts/cert-manager-webhook-paneldns -n cert-manager
+docker build -t cert-manager-webhook-paneldns:dev .
+```
+
+Solver tests run against an in-memory stub of the PanelDNS v1 API and a fake Kubernetes clientset; they never contact a real PanelDNS.
 
 ## License
 
