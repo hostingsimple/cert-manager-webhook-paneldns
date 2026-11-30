@@ -1,0 +1,25 @@
+The PanelDNS DNS-01 solver is registered as v1alpha1.{{ .Values.groupName }}.
+
+1. Store a PanelDNS API token (scopes zones:read, records:read, records:write)
+   in the namespace of your Issuer, or in cert-manager's cluster resource
+   namespace ({{ .Values.certManager.namespace }} by default) for a ClusterIssuer:
+
+     kubectl -n {{ .Values.certManager.namespace }} create secret generic paneldns-token \
+       --from-literal=token='12|pdns_xxxx'
+
+2. Reference the webhook from an issuer:
+
+     solvers:
+       - dns01:
+           webhook:
+             groupName: {{ .Values.groupName }}
+             solverName: paneldns
+             config:
+               apiUrl: https://app.paneldns.com
+               apiTokenSecretRef:
+                 name: paneldns-token
+                 key: token
+
+Check the webhook is serving:
+
+  kubectl get apiservice v1alpha1.{{ .Values.groupName }}

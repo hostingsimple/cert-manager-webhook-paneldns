@@ -1,0 +1,55 @@
+# A self-signed CA and a serving certificate for the webhook, issued by
+# cert-manager itself, as in cert-manager's webhook-example chart.
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.selfSignedIssuer" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.rootCACertificate" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "cert-manager-webhook-paneldns.rootCACertificate" . }}
+  duration: {{ .Values.pki.caDuration }}
+  issuerRef:
+    name: {{ include "cert-manager-webhook-paneldns.selfSignedIssuer" . }}
+  commonName: "ca.{{ include "cert-manager-webhook-paneldns.fullname" . }}.cert-manager"
+  isCA: true
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.rootCAIssuer" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+spec:
+  ca:
+    secretName: {{ include "cert-manager-webhook-paneldns.rootCACertificate" . }}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "cert-manager-webhook-paneldns.servingCertificate" . }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "cert-manager-webhook-paneldns.labels" . | nindent 4 }}
+spec:
+  secretName: {{ include "cert-manager-webhook-paneldns.servingCertificate" . }}
+  duration: {{ .Values.pki.servingCertificateDuration }}
+  issuerRef:
+    name: {{ include "cert-manager-webhook-paneldns.rootCAIssuer" . }}
+  dnsNames:
+    - {{ include "cert-manager-webhook-paneldns.fullname" . }}
+    - {{ include "cert-manager-webhook-paneldns.fullname" . }}.{{ .Release.Namespace }}
+    - {{ include "cert-manager-webhook-paneldns.fullname" . }}.{{ .Release.Namespace }}.svc
