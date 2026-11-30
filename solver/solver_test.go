@@ -178,9 +178,129 @@ func TestPresent_Errors(t *testing.T) {
 	}
 	s.QueueWrites = false
 
-	s.Add("example.com", "_acme-challenge", "TXT", "dup")
-	if err := sol.Present(challenge(s, "_acme-challenge.example.com.", "dup", "")); err == nil || !strings.Contains(err.Error(), "422") {
-		t.Errorf("duplicate: want 422 with PanelDNS message, got %v", err)
+	s.RefuseCreate = map[string]any{"error": "Record type TXT is not allowed on this package."}
+	if err := sol.Present(challenge(s, "_acme-challenge.example.com.", "k", "")); err == nil || !strings.Contains(err.Error(), "422") || !strings.Contains(err.Error(), "not allowed on this package") {
+		t.Errorf("refused: want 422 with PanelDNS message, got %v", err)
+	}
+}
+
+// cert-manager presents a challenge again after a Present whose response was
+// lost (the record was created, the webhook never heard back). PanelDNS refuses
+// the second create as a duplicate; the solver adopts the record its first
+// create made, and CleanUp deletes exactly that one.
+func TestPresent_RetryAfterLostResponseAdoptsRecord(t *testing.T) {
+	s := newStub(t, "example.com")
+	s.LoseNextCreate = true
+	sol := newTestSolver(t, s)
+	ch := challenge(s, "_acme-challenge.example.com.", "key-1", "")
+
+	if err := sol.Present(ch); err == nil {
+		t.Fatal("first Present: want an error for the lost response")
+	}
+	if got := s.TXT("example.com", "_acme-challenge"); len(got) != 1 {
+		t.Fatalf("after the lost response: want the 1 record it created, got %+v", got)
+	}
+	if err := sol.Present(ch); err != nil {
+		t.Fatalf("retried Present: %v", err)
+	}
+	got := s.TXT("example.com", "_acme-challenge")
+	if len(got) != 1 || got[0].Content != "key-1" {
+		t.Fatalf("after the retry: want exactly the 1 record, got %+v", got)
+	}
+	if len(s.RecordPages) != 0 {
+		t.Errorf("adopted by record_id, want no record listing, got %v", s.RecordPages)
+	}
+
+	if err := sol.CleanUp(ch); err != nil {
+		t.Fatalf("CleanUp: %v", err)
+	}
+	if fmt.Sprint(s.Deleted) != fmt.Sprint([]int{got[0].ID}) {
+		t.Errorf("want exactly one DELETE of record %d, got %v", got[0].ID, s.Deleted)
+	}
+	if left := s.Records(); len(left) != 0 {
+		t.Errorf("want no record left, got %+v", left)
+	}
+}
+
+// Present is called again for a challenge already presented (cert-manager does
+// this): before 0.1.1 the second call failed on PanelDNS's duplicate 422.
+func TestPresent_TwiceIsIdempotent(t *testing.T) {
+	s := newStub(t, "example.com")
+	sol := newTestSolver(t, s)
+	ch := challenge(s, "_acme-challenge.example.com.", "key-1", "")
+	for i := 1; i <= 2; i++ {
+		if err := sol.Present(ch); err != nil {
+			t.Fatalf("Present %d: %v", i, err)
+		}
+	}
+	if got := s.TXT("example.com", "_acme-challenge"); len(got) != 1 {
+		t.Fatalf("want 1 record, got %+v", got)
+	}
+	if err := sol.CleanUp(ch); err != nil {
+		t.Fatalf("CleanUp: %v", err)
+	}
+	if left := s.Records(); len(left) != 0 || len(s.Deleted) != 1 {
+		t.Errorf("want one DELETE and nothing left, got deleted %v, left %+v", s.Deleted, left)
+	}
+}
+
+// PanelDNS before DUP-RECORD-02 sends no reason or record_id: the record is
+// found by its value (a fresh solver, as after a webhook restart), and only
+// that record is cleaned up.
+func TestPresent_RetryAgainstLegacyDuplicateFindsByValue(t *testing.T) {
+	s := newStub(t, "example.com")
+	s.LegacyDuplicate = true
+	s.LoseNextCreate = true
+	other := s.Add("example.com", "_acme-challenge", "TXT", "the-other-challenge")
+	ch := challenge(s, "_acme-challenge.example.com.", "mine", "")
+
+	if err := newTestSolver(t, s).Present(ch); err == nil {
+		t.Fatal("first Present: want an error for the lost response")
+	}
+	sol := newTestSolver(t, s)
+	if err := sol.Present(ch); err != nil {
+		t.Fatalf("retried Present: %v", err)
+	}
+	if len(s.RecordPages) != 1 {
+		t.Errorf("want one record listing to find the value, got %v", s.RecordPages)
+	}
+	if err := sol.CleanUp(ch); err != nil {
+		t.Fatalf("CleanUp: %v", err)
+	}
+	if left := s.Records(); len(left) != 1 || left[0].ID != other {
+		t.Errorf("want only the other challenge's record left, got %+v", left)
+	}
+	if len(s.Deleted) != 1 {
+		t.Errorf("want exactly one DELETE, got %v", s.Deleted)
+	}
+}
+
+func TestPresent_OtherUnprocessableIsAnError(t *testing.T) {
+	for name, refusal := range map[string]map[string]any{
+		"with another reason": {"error": "Record type TXT is not allowed on this package.", "reason": "type_not_allowed"},
+		"without a reason":    {"error": "Record limit reached."},
+		// duplicate_record naming no record, and no record holds the value.
+		"duplicate without an id": {"error": "This zone already has the record.", "reason": "duplicate_record"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStub(t, "example.com")
+			s.RefuseCreate = refusal
+			sol := newTestSolver(t, s)
+			ch := challenge(s, "_acme-challenge.example.com.", "v", "")
+			err := sol.Present(ch)
+			if err == nil || !strings.Contains(err.Error(), "422") || !strings.Contains(err.Error(), refusal["error"].(string)) {
+				t.Fatalf("want the 422 as an error, got %v", err)
+			}
+			if refusal["reason"] == "type_not_allowed" && len(s.RecordPages) != 0 {
+				t.Errorf("another reason: want no record listing, got %v", s.RecordPages)
+			}
+			if err := sol.CleanUp(ch); err != nil {
+				t.Fatalf("CleanUp: %v", err)
+			}
+			if len(s.Deleted) != 0 {
+				t.Errorf("nothing was created, want no DELETE, got %v", s.Deleted)
+			}
+		})
 	}
 }
 
