@@ -1,6 +1,6 @@
 The PanelDNS DNS-01 solver is registered as v1alpha1.{{ .Values.groupName }}.
 
-1. Store a PanelDNS API token (scopes zones:read, records:read, records:write)
+1. Store a PanelDNS API token made with the "ACME DNS-01" preset (PanelDNS 3.159.0+; older versions: scopes zones:read, records:read, records:write)
    in the namespace of your Issuer, or in cert-manager's cluster resource
    namespace ({{ .Values.certManager.namespace }} by default) for a ClusterIssuer:
 
