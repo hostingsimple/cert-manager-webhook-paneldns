@@ -42,7 +42,7 @@ kubectl create secret generic paneldns-credentials \
 # 2. Install the webhook into the namespace cert-manager runs in
 helm install cert-manager-webhook-paneldns \
   oci://ghcr.io/hostingsimple/charts/cert-manager-webhook-paneldns \
-  --version 0.1.1 \
+  --version 0.1.2 \
   --namespace cert-manager
 
 # 3. Create a ClusterIssuer
@@ -152,6 +152,7 @@ Solver tests run against an in-memory stub of the PanelDNS v1 API and a fake Kub
 
 ## Changes
 
+- **0.1.2**: an error from a token limited to other records (PanelDNS `token_restricted`) now says so and points to the ACME DNS-01 preset; the README recommends that preset (PanelDNS 3.159.0+).
 - **0.1.1**: Present adopts the TXT record an earlier Present of the same challenge created (a lost response, a restart, another replica), instead of failing on PanelDNS's duplicate `422`; cleanup deletes it.
 - **0.1.0**: first release.
 
